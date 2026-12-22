@@ -36,7 +36,7 @@ function combo(id) {
   ul.addEventListener('pointerdown', e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); take(hits[+li.dataset.i]); } });
 }
 combo('from'); combo('to');
-const sync = () => { $('from').value = label(S.from); $('to').value = label(S.to); $('chips').innerHTML = S.vias.map((v, i) => `<button type="button" data-via="${i}">Via ${esc(label(v))} ×</button>`).join('') + [...S.avoid].map(([k, n]) => `<button type="button" data-av="${esc(k)}">Avoiding ${esc(n)} ×</button>`).join(''); };
+const sync = () => { $('from').value = label(S.from); $('to').value = label(S.to); $('chips').innerHTML = S.vias.map((v, i) => `<button type="button" data-via="${i}">${v.ski ? 'Ski' : 'Via'} ${esc(label(v))} ×</button>`).join('') + [...S.avoid].map(([k, n]) => `<button type="button" data-av="${esc(k)}">Avoiding ${esc(n)} ×</button>`).join(''); };
 $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.av) S.avoid.delete(b.dataset.av); else S.vias.splice(+b.dataset.via, 1); sync(); plan(); });
 $('swap').addEventListener('click', () => { [S.from, S.to] = [S.to, S.from]; S.vias.reverse(); stopWatch(); sync(); plan(); });
 
@@ -113,7 +113,7 @@ function show(o) {
   const li = o.steps.map((s, i) => {
     const at = t; t += s.min; let warn = '';
     if (s.hours) { const [a, b] = s.hours.split(' ').map(mins); if (at > b) warn = `Closes ${clock(b)}, you get there about ${clock(at)}`; else if (at < a) warn = `Opens ${clock(a)}, you get there about ${clock(at)}`; else if (b - at < 20) warn = `Closes ${clock(b)}, only ${Math.round(b - at)} min to spare`; }
-    const d = Math.abs(s.dz), what = s.kind === 'lift' ? `${s.type}, ${s.down ? 'down' : 'up'} ${d} m to ${s.to} m` : s.kind === 'run' ? `${cap(s.diff) || 'Ungraded'}, ${km(s.len)}, ${s.dz < 0 ? 'down ' + d : 'up ' + d} m` : km(s.len);
+    const d = Math.abs(s.dz), what = s.kind === 'lift' ? `${s.type}, ${s.down ? 'down' : 'up'} ${d} m to ${s.to} m` : s.kind === 'run' ? `${s.free ? 'Off-piste itinerary, not groomed' : cap(s.diff) || 'Ungraded'}, ${km(s.len)}, ${s.dz < 0 ? 'down ' + d : 'up ' + d} m` : km(s.len);
     const verb = s.kind === 'lift' ? (s.down ? 'Ride down ' : 'Take ') : s.kind === 'run' ? 'Ski ' : '';
     const nm = s.unnamed ? `the unnamed ${s.diff || ''} run` : s.name;
     return `<li><span class="dot ${s.kind} ${s.diff || ''}">${ICON[s.down ? 'run' : s.kind]}</span><button type="button" class="go" data-i="${i}"><b>${verb}${esc(nm)}</b><small>${what}, ${dur(s.min)}</small>${warn ? `<small class="warn">${warn}</small>` : ''}</button>${s.kind === 'walk' || s.unnamed ? '<span></span>' : `<button type="button" class="av" data-av="${s.kind + s.id}" data-n="${esc(s.name)}" aria-label="Avoid ${esc(s.name)}">Avoid</button>`}</li>`;
@@ -154,7 +154,7 @@ function info(kind, id, ll) {
   if (kind === 'lift') { h = x.name || 'Unnamed lift'; p.push(`${R.TYPE[x.type]}, ${x.resort}`, `${km(x.len)} long, from ${x.bottom} to ${x.top} m (${x.top - x.bottom} m up)`, `About ${dur(x.mins)} ride${x.capacity ? `, ${x.capacity.toLocaleString('en')} people an hour` : ''}`); }
   else {
     const g = N.segs.filter(s => s.run === id), len = g.reduce((t, s) => t + s.len, 0), a = R.runTop[id], b = R.runEnd[id]; h = x.name || 'Unnamed run';
-    p.push(`${cap(x.diff) || 'Ungraded'} run, ${x.resort}`); if (a != null) p.push(`${km(len)} mapped, from ${N.nodes[a][2]} to ${N.nodes[b][2]} m (${N.nodes[a][2] - N.nodes[b][2]} m down)`);
+    p.push(`${x.free ? 'Off-piste itinerary, not groomed' : (cap(x.diff) || 'Ungraded') + ' run'}, ${x.resort}`); if (a != null) p.push(`${km(len)} mapped, from ${N.nodes[a][2]} to ${N.nodes[b][2]} m (${N.nodes[a][2] - N.nodes[b][2]} m down)`);
     const mx = Math.max(0, ...g.map(s => s.pitch)); if (mx) p.push(`Steepest 100 m: about ${mx}%`);
   }
   if (x.hours) p.push(`Open ${x.hours.replace(' ', ' to ')}`); if (/closed/i.test(x.status || '')) p.push(`Listed as “${x.status}” on 22 December`);
@@ -200,6 +200,8 @@ async function start(d) {
   try {
     const [net, con] = await Promise.all(['data/network.json', 'data/contours.json'].map(u => fetch(u).then(r => { if (!r.ok) throw Error(u); return r.json(); })));
     R = SkiRouter.create(net); buildMap(con);
+    const u = new URLSearchParams(location.search), a = R.decode(u.get('from')), b = R.decode(u.get('to')); // a route shared as a link
+    if (a && b && !d.from) d = { from: a, to: b, vias: (u.get('via') || '').split('_').map(R.decode).filter(Boolean), max: COL[u.get('max')] ? u.get('max') : 'black', prefer: ['easiest', 'lifts'].includes(u.get('prefer')) ? u.get('prefer') : 'fastest', leave: /^\d\d:\d\d$/.test(u.get('leave') || '') ? u.get('leave') : '' };
     const f = q => ({ hit: R.search(q, 1)[0] }); S.from = d.from || f('Val Thorens'); S.to = d.to || f('Courchevel 1850'); S.vias = d.vias || []; S.avoid = new Map(d.avoid || []);
     if (d.max) setOpt('max', d.max); if (d.prefer) setOpt('prefer', d.prefer); if (d.leave) $('leave').value = d.leave; if (d.q) $('q').value = d.q;
     sync(); plan();

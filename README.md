@@ -4,6 +4,17 @@ Route planner for Les 3 Vallées. Type or say where you are and where you want t
 
 Command line: `node route.js "from Val Thorens to Courchevel 1850, no black runs"`
 
+## Claude connector (MCP)
+
+`api/mcp.mjs` lets Claude plan routes with goals such as "at least 3 black runs" or "many blue runs, in Val Thorens in 3 hours". It is read-only and needs no sign-in, so anyone with the address can use it.
+
+1. In [Vercel](https://vercel.com/new), import this repository and deploy it with the default settings.
+2. In Claude, open [Customize > Connectors](https://claude.ai/customize/connectors), add a custom connector with the address `https://YOUR-PROJECT.vercel.app/mcp`, and choose no sign-in.
+
+The same planner works from the command line: `node tools.js plan_route '{"from":"Les Menuires","to":"Méribel Village","min_runs":{"black":3}}'`. Run the tests with `npm install` and `npm test`.
+
+## Changing the app
+
 After changing any file, raise the version `V` in `sw.js`, or phones keep the old copy.
 
 ## Data

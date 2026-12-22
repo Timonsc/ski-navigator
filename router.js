@@ -101,20 +101,21 @@
       return o;
     }
 
-    function leg(from, to, o) {
+    function explore(from, to, o) {
       const max = RANK[o.max || 'black'], avoid = o.avoid || new Set(), pref = o.prefer || 'fastest';
-      const cost = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), via = new Array(n), H = [];
+      const cost = new Float64Array(n).fill(Infinity), time = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), via = new Array(n), H = [];
       const push = (c, v) => { let i = H.length; H.push([c, v]); while (i) { const p = (i - 1) >> 1; if (H[p][0] <= H[i][0]) break; [H[p], H[i]] = [H[i], H[p]]; i = p; } };
       const pop = () => { const t = H[0], l = H.pop(); if (H.length) { H[0] = l; let i = 0; for (;;) { let m = i, a = 2 * i + 1; if (a < H.length && H[a][0] < H[m][0]) m = a; if (a + 1 < H.length && H[a + 1][0] < H[m][0]) m = a + 1; if (m === i) break; [H[m], H[i]] = [H[i], H[m]]; i = m; } } return t; };
-      const goal = new Map(to); let best = Infinity, end = -1;
-      from.forEach(([v, c]) => { if (c < cost[v]) { cost[v] = c; push(c, v); } });
+      const goal = new Map(to || []); let best = Infinity, end = -1;
+      from.forEach(([v, c]) => { if (c < cost[v]) { cost[v] = time[v] = c; push(c, v); } });
       while (H.length) {
         const [c, v] = pop(); if (c > cost[v]) continue; if (c >= best) break;
         if (goal.has(v) && c + goal.get(v) < best) { best = c + goal.get(v); end = v; }
         for (const e of adj[v]) {
-          let w = secs(e, v);
+          const real = secs(e, v); let w = real;
           if (e.k === 'run') {
             const r = e.diff ? RANK[e.diff] : 1; if (r > max || avoid.has('run' + e.id)) continue;
+            if (runs[e.id].free) w = w * 8 + 600; // off-piste itineraries only when there is no other way
             if (pref === 'easiest') w *= [1, 1.2, 3, 8][r];
             if (e.area) w += 8;
           } else if (e.k === 'lift') {
@@ -122,12 +123,36 @@
             if (e.back) w += 600; // riding down is a last resort
             if (pref === 'lifts') w += 900;
           } else w += 12;
-          if (c + w < cost[e.to]) { cost[e.to] = c + w; prev[e.to] = v; via[e.to] = e; push(c + w, e.to); }
+          if (c + w < cost[e.to]) { cost[e.to] = c + w; time[e.to] = time[v] + real; prev[e.to] = v; via[e.to] = e; push(c + w, e.to); }
         }
       }
+      return { end, prev, via, time };
+    }
+    function leg(from, to, o) {
+      const { end, prev, via } = explore(from, to, o);
       if (end < 0) return null;
       const path = []; for (let v = end; prev[v] >= 0; v = prev[v]) path.push([prev[v], via[v], v]);
       return { start: end >= 0 && path.length ? path[path.length - 1][0] : end, end, path: path.reverse() };
+    }
+
+    // The longest full descent of one run, from its top, staying on that run
+    const descents = new Map();
+    function descent(id) {
+      if (descents.has(id)) return descents.get(id);
+      const own = new Set(), into = new Set();
+      segs.forEach(s => s.run === id && s.n.forEach((v, i) => { own.add(v); if (i) into.add(v); })); areas.forEach(z => z.run === id && z.e.forEach(([a, b]) => { own.add(a); own.add(b); into.add(b); }));
+      let best = null;
+      for (const a of new Set([runTop[id], ...[...own].filter(v => !into.has(v))])) {
+        if (a == null) continue;
+        const D = new Map([[a, 0]]), P = new Map(), Q = [a];
+        while (Q.length) {
+          let k = 0; for (let i = 1; i < Q.length; i++) if (D.get(Q[i]) < D.get(Q[k])) k = i; const v = Q.splice(k, 1)[0];
+          for (const e of adj[v]) { if (e.back || !own.has(e.to) || !(e.k === 'run' && e.id === id || e.k === 'link')) continue; const d = D.get(v) + e.d + (e.k === 'link' ? 30 : 0); if (d < (D.get(e.to) ?? Infinity)) { if (!D.has(e.to) || !Q.includes(e.to)) Q.push(e.to); D.set(e.to, d); P.set(e.to, [v, e]); } }
+        }
+        for (const [v, d] of D) if (nodes[v][2] < nodes[a][2] && (!best || d > best.len)) best = { len: d, a, b: v, P };
+      }
+      if (best) { const path = []; for (let v = best.b; v !== best.a;) { const [u, e] = best.P.get(v); path.push([u, e, v]); v = u; } path.reverse(); best = { start: best.a, end: best.b, path, len: Math.round(path.reduce((t, x) => t + (x[1].k === 'run' ? x[1].d : 0), 0)), drop: nodes[best.a][2] - nodes[best.b][2], sec: path.reduce((t, x) => t + secs(x[1], x[0]), 0) }; }
+      descents.set(id, best); return best;
     }
 
     function describe(legs) {
@@ -135,7 +160,7 @@
       legs.forEach((g, gi) => g.path.forEach(([a, e, b]) => {
         const id = e.k === 'link' ? -1 : e.id; let s = steps[steps.length - 1];
         const unnamed = e.k === 'run' && !runs[id].name;
-        const same = s && s.k === e.k && s.leg === gi && (s.id === id && (e.k !== 'lift' || !s.back === !e.back) || (e.k === 'run' && unnamed && s.unnamed && s.diff === e.diff));
+        const same = s && s.k === e.k && (s.id === id && (e.k !== 'lift' || !s.back === !e.back) || (e.k === 'run' && unnamed && s.unnamed && s.diff === e.diff));
         if (!same) { s = { k: e.k, id, leg: gi, diff: e.diff, unnamed, back: e.back, pts: [a], len: 0, sec: 0 }; steps.push(s); }
         if (e.k === 'run' && e.diff && (!s.diff || RANK[e.diff] > RANK[s.diff])) s.diff = e.diff;
         s.pts.push(b); s.len += e.d; s.sec += secs(e, a);
@@ -145,7 +170,7 @@
       for (const s of steps) {
         const p = out[out.length - 1];
         if (s.k === 'link' && s.len < 90) { if (p) { p.pts.push(...s.pts.slice(1)); p.sec += s.sec; } else out.push(s); continue; }
-        if (p && p.k === s.k && s.k === 'run' && p.leg === s.leg && (p.id === s.id || (p.unnamed && s.unnamed && p.diff === s.diff))) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; continue; }
+        if (p && p.k === s.k && s.k === 'run' && (p.id === s.id || (p.unnamed && s.unnamed && p.diff === s.diff))) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; continue; }
         out.push(s);
       }
       if (out.length > 1 && out[0].k === 'link' && out[0].len < 90) { out[1].pts.unshift(...out[0].pts.slice(0, -1)); out[1].sec += out[0].sec; out.shift(); }
@@ -155,12 +180,12 @@
         go = false;
         for (let i = 0; i < out.length; i++) {
           const s = out[i], p = out[i - 1], q = out[i + 1];
-          if (isRun(p) && isRun(s) && p.leg === s.leg && p.id === s.id) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; out.splice(i, 1); go = true; break; }
-          if (p && p.k === 'lift' && s.k === 'lift' && p.leg === s.leg && lifts[p.id].name === lifts[s.id].name && !p.back === !s.back) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec - lifts[s.id].wait * 60; out.splice(i, 1); go = true; break; }
+          if (isRun(p) && isRun(s) && p.id === s.id) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; out.splice(i, 1); go = true; break; }
+          if (p && p.k === 'lift' && s.k === 'lift' && lifts[p.id].name === lifts[s.id].name && !p.back === !s.back) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec - lifts[s.id].wait * 60; out.splice(i, 1); go = true; break; }
           if (!small(s)) continue;
-          if (isRun(p) && p.leg === s.leg && !small(p) && rk(p) >= rk(s)) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; }
-          else if (isRun(q) && q.leg === s.leg && (rk(q) >= rk(s) || s.len < 40)) { q.pts.unshift(...s.pts.slice(0, -1)); q.len += s.len; q.sec += s.sec; }
-          else if (isRun(p) && p.leg === s.leg && rk(p) >= rk(s)) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; }
+          if (isRun(p) && !small(p) && rk(p) >= rk(s)) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; }
+          else if (isRun(q) && (rk(q) >= rk(s) || s.len < 40)) { q.pts.unshift(...s.pts.slice(0, -1)); q.len += s.len; q.sec += s.sec; }
+          else if (isRun(p) && rk(p) >= rk(s)) { p.pts.push(...s.pts.slice(1)); p.len += s.len; p.sec += s.sec; }
           else continue;
           out.splice(i, 1); go = true; break;
         }
@@ -169,19 +194,21 @@
         const z = s.pts.map(i => nodes[i][2]), up = z[z.length - 1] - z[0];
         const base = { kind: s.k === 'link' ? 'walk' : s.k, id: s.id, leg: s.leg, len: Math.round(s.len), min: s.sec / 60, dz: Math.round(up), from: z[0], to: z[z.length - 1], line: s.pts.map(i => nodes[i]) };
         if (s.k === 'lift') { const l = lifts[s.id]; return { ...base, name: l.name || 'Unnamed lift', type: TYPE[l.type], down: !!s.back, hours: l.hours, status: l.status, resort: l.resort }; }
-        if (s.k === 'run') { const r = runs[s.id]; return { ...base, name: r.name || `Unnamed ${s.diff || ''} link`.replace('  ', ' '), unnamed: s.unnamed, diff: s.diff, hours: r.hours, status: r.status, resort: r.resort }; }
+        if (s.k === 'run') { const r = runs[s.id]; return { ...base, name: r.name || `Unnamed ${s.diff || ''} link`.replace('  ', ' '), unnamed: s.unnamed, diff: s.diff, free: !!r.free, hours: r.hours, status: r.status, resort: r.resort }; }
         return { ...base, name: 'Walk or skate across' };
       });
     }
 
     function route(stops, o = {}) {
-      // stops: [{hit, end}] with end 'top' or 'bottom' (optional)
+      // stops: [{hit, end, ski}] with end 'top' or 'bottom' (optional); ski: true skis the whole run
       const legs = []; let from = anchor(stops[0].hit, 'from', stops[0].end);
       if (!from.length) return { error: 'far' };
       for (let i = 1; i < stops.length; i++) {
-        const g = leg(from, anchor(stops[i].hit, 'to', stops[i].end), o);
+        const full = stops[i].ski && stops[i].hit.kind === 'run' && descent(stops[i].hit.id);
+        const g = leg(from, full ? [[full.start, 0]] : anchor(stops[i].hit, 'to', stops[i].end), o);
         if (!g) return { error: 'none', at: i };
         legs.push(g); from = [[g.path.length ? g.end : from[0][0], 0]];
+        if (full) { legs.push(full); from = [[full.end, 0]]; }
       }
       const steps = describe(legs), sum = (f, g) => steps.filter(f).reduce((t, s) => t + g(s), 0);
       return {
@@ -230,7 +257,15 @@
       if (from?.here) from = { here: true };
       return { from, to, vias, options: o };
     }
-    return { net, search, route, parse, runTop, runEnd, dist, norm, RANK, TYPE };
+    const KEY = { p: 'place', l: 'lift', r: 'run' };
+    const code = s => s.hit.kind === 'point' ? s.hit.at.map(v => (+v).toFixed(5)).join(',') : (s.hit.kind === 'lift' ? 'l' : s.hit.kind === 'run' ? 'r' : 'p') + s.hit.id + (s.end === 'top' ? 't' : s.end === 'bottom' ? 'b' : s.ski ? 's' : '');
+    function decode(c) {
+      let m = /^(-?\d+\.\d+),(-?\d+\.\d+)$/.exec(c || ''); if (m) return { hit: { kind: 'point', at: [+m[1], +m[2]], name: 'Chosen point' } };
+      m = /^([plr])(\d+)([tbs]?)$/.exec(c || ''); if (!m) return null; const k = KEY[m[1]], id = +m[2];
+      const hit = index.find(x => x.id === id && (k === 'place' ? !['lift', 'run'].includes(x.kind) : x.kind === k)); return hit ? { hit, ...(m[3] === 't' ? { end: 'top' } : m[3] === 'b' ? { end: 'bottom' } : m[3] === 's' ? { ski: true } : {}) } : null;
+    }
+    const link = (stops, o = {}, base = '') => `${base}?from=${code(stops[0])}&to=${code(stops[stops.length - 1])}${stops.length > 2 ? '&via=' + stops.slice(1, -1).map(code).join('_') : ''}${o.max ? '&max=' + o.max : ''}${o.prefer ? '&prefer=' + o.prefer : ''}${o.leave ? '&leave=' + o.leave : ''}`;
+    return { explore, anchor, descent, code, decode, link, net, search, route, parse, runTop, runEnd, dist, norm, RANK, TYPE };
   }
   return { create, norm, dist };
 });
