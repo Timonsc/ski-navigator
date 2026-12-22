@@ -55,7 +55,7 @@ function locate() {
     const { latitude: a, longitude: b } = p.coords;
     if (!inArea(a, b)) { stopWatch(); return pickOnMap('You are outside the 3 Vallées right now. Tap the map to choose a start.'); }
     showMe(a, b);
-    if (first) { first = false; say(''); S.from = point(a, b, 'My location'); S.gps = [a, b]; sync(); plan(); }
+    if (first) { first = false; say(''); S.from = point(a, b, 'My location'); if (S.back) { S.to = S.from; S.back = false; } S.gps = [a, b]; sync(); plan(); }
     else if (S.from?.hit.name === 'My location' && R.dist([a, b], S.gps) > 150) { S.gps = [a, b]; S.from = point(a, b, 'My location'); plan(true); }
   }, () => { stopWatch(); pickOnMap('Your location is not available. Tap the map where you are now.'); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
 }
@@ -71,8 +71,8 @@ function ask(text) {
   if (miss.length) return say(`I could not find “${miss[0]}”. Try a village, lift, run or summit name.`);
   if (to) S.to = to; if (from) { S.from = from; stopWatch(); } S.vias = vias; say(''); sync();
   if (p.from?.here) return locate();
-  if (!S.from && !p.from) { return locate(); }
   plan();
+  if (!p.from && to && S.from === S.start && !inClaude) locate(); // no start chosen: use where the phone is
 }
 $('ask').addEventListener('submit', e => { e.preventDefault(); $('q').blur(); ask($('q').value); });
 const micOn = on => { $('mic').setAttribute('aria-pressed', String(on)); if (on) say('Listening. Say for example “from Val Thorens to Méribel”.'); };
@@ -224,7 +224,7 @@ async function buildMap(contours) {
   if (!inClaude) { let street = false; $('base').hidden = false; $('base').addEventListener('click', () => { street = !street; map.setLayoutProperty('osm', 'visibility', street ? 'visible' : 'none'); map.setLayoutProperty('shade', 'visibility', street ? 'none' : 'visible'); $('base').textContent = street ? 'Terrain map' : 'Street map'; }); }
   labels(contours);
 }
-function picked(at) { S.pick = null; document.body.classList.remove('pick'); say(''); S.from = point(at.lat, at.lng, 'Chosen point'); showMe(at.lat, at.lng); sync(); plan(); }
+function picked(at) { S.pick = null; document.body.classList.remove('pick'); say(''); S.from = point(at.lat, at.lng, 'Chosen point'); if (S.back) { S.to = S.from; S.back = false; } showMe(at.lat, at.lng); sync(); plan(); }
 
 // ---------- start
 const state = () => ({ from: S.from, to: S.to, vias: S.vias, max: S.max, prefer: S.prefer, avoid: [...S.avoid], limits: S.limits, leave: $('leave').value, q: $('q').value });
@@ -232,13 +232,13 @@ async function start(d) {
   try {
     const [net, con] = await Promise.all(['data/network.json', 'data/contours.json'].map(u => fetch(u).then(r => { if (!r.ok) throw Error(u); return r.json(); })));
     R = SkiRouter.create(net); try { await buildMap(con); } catch (e) { console.error(e); $('map').textContent = 'The map cannot be shown on this device. Routes still work.'; }
-    const u = new URLSearchParams(location.search), a = R.decode(u.get('from')), b = R.decode(u.get('to')); // a route shared as a link
+    const u = new URLSearchParams(location.search), here = u.get('from') === 'here' && !d.from, home = { hit: R.search('Val Thorens', 1)[0] }, a = here ? home : R.decode(u.get('from')), b = here && u.get('to') === 'here' ? home : R.decode(u.get('to')); // a route shared as a link
     if (a && b && !d.from) d = { from: a, to: b, vias: (u.get('via') || '').split('_').map(R.decode).filter(Boolean), max: COL[u.get('max')] ? u.get('max') : 'black', prefer: ['easiest', 'lifts'].includes(u.get('prefer')) ? u.get('prefer') : 'fastest', leave: /^\d\d:\d\d$/.test(u.get('leave') || '') ? u.get('leave') : '',
       avoid: (u.get('avoid') || '').split('_').map(k => [k, /^(run|lift)(\d+)$/.exec(k)]).filter(([, m]) => m && net[m[1] + 's'][m[2]]).map(([k, m]) => [k, net[m[1] + 's'][m[2]].name || 'unnamed ' + m[1]]),
       limits: u.get('nolift') || u.get('in') || +u.get('steep') ? { noTypes: (u.get('nolift') || '').split('_').filter(Boolean), resorts: (u.get('in') || '').split('_').filter(Boolean), steep: +u.get('steep') || 0 } : null };
-    const f = q => ({ hit: R.search(q, 1)[0] }); S.from = d.from || f('Val Thorens'); S.to = d.to || f('Courchevel 1850'); S.vias = d.vias || []; S.avoid = new Map(d.avoid || []); S.limits = d.limits || null;
+    const f = q => ({ hit: R.search(q, 1)[0] }); S.start = home; S.from = d.from || home; S.to = d.to || f('Courchevel 1850'); S.vias = d.vias || []; S.avoid = new Map(d.avoid || []); S.limits = d.limits || null;
     if (d.max) setOpt('max', d.max); if (d.prefer) setOpt('prefer', d.prefer); if (d.leave) $('leave').value = d.leave; if (d.q) $('q').value = d.q;
-    sync(); plan();
+    sync(); if (here && b) { $('result').innerHTML = ''; S.back = u.get('to') === 'here'; locate(); } else plan();
   } catch (e) { console.error(e); $('result').innerHTML = '<p>The slope data did not load. Check your connection and reload the page.</p>'; }
 }
 window.claude?.hot?.snapshot?.(state);
